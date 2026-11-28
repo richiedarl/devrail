@@ -26,9 +26,7 @@
   top: 0;
   z-index: 100;
   height: var(--header-height);
-  background-color: rgba(255, 255, 255, 0.95);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background-color: var(--color-white);
   border-bottom: 1px solid var(--border-subtle);
   transition: box-shadow var(--transition-normal);
 }
