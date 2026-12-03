@@ -21,6 +21,7 @@ const badgeQuestions = document.getElementById('count-badge-questions');
 const clearAllBtn = document.getElementById('btn-clear-all');
 
 let currentFilter = 'all';
+let isInitialized = false;
 
 /**
  * Updates the badges showing the number of saved items per category.
@@ -108,6 +109,9 @@ export function renderSavedView() {
  * Initializes the Saved Resources page.
  */
 export function initSavedPage() {
+  if (isInitialized) return;
+  isInitialized = true;
+
   initHeader();
   initFooter();
 
@@ -147,7 +151,6 @@ export function initSavedPage() {
         const success = clearAllResources();
         if (success) {
           showToast('Cleared all saved resources.', 'info');
-          renderSavedView();
         } else {
           showToast('Unable to clear resources.', 'error');
         }
@@ -155,15 +158,14 @@ export function initSavedPage() {
     });
   }
 
-  // Listen for storage events from other tabs or card interactions
-  window.addEventListener('devtrail:storage-updated', () => {
-    renderSavedView();
-  });
-
-  window.addEventListener('storage', (event) => {
-    if (event.key === 'devtrail_saved_resources' || event.key === null) {
-      renderSavedView();
+  // Listen for storage updates (including cross-tab sync dispatched by storage.js)
+  window.addEventListener('devtrail:storage-updated', (event) => {
+    // Card removals on this page animate out for 220ms via onRemove before re-rendering
+    if (event.detail?.action === 'remove') {
+      updateTabBadges();
+      return;
     }
+    renderSavedView();
   });
 
   // Initial render

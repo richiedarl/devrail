@@ -5,6 +5,24 @@
  */
 
 const STORAGE_KEY = 'devtrail_saved_resources';
+const VALID_RESOURCE_TYPES = new Set(['repository', 'question']);
+
+/**
+ * Validates that a stored resource entry has the expected shape.
+ *
+ * @param {*} item - Candidate item
+ * @returns {boolean} True if valid
+ */
+function isValidStoredResource(item) {
+  return Boolean(
+    item &&
+    typeof item === 'object' &&
+    !Array.isArray(item) &&
+    typeof item.id === 'string' &&
+    item.id.trim() !== '' &&
+    VALID_RESOURCE_TYPES.has(item.type)
+  );
+}
 
 /**
  * Checks if browser localStorage is supported and accessible.
@@ -25,7 +43,7 @@ export function isStorageAvailable() {
 
 /**
  * Retrieves all saved resources from localStorage.
- * Handles corrupted JSON by resetting cleanly.
+ * Handles corrupted JSON and malformed entries by cleaning/resetting safely.
  * 
  * @returns {Array<Object>} List of saved resource objects
  */
@@ -43,9 +61,24 @@ export function getSavedResources() {
       return [];
     }
 
-    return parsed;
+    const validItems = parsed.filter(isValidStoredResource);
+    if (validItems.length !== parsed.length) {
+      console.warn('[Storage] Removed malformed entries from saved resources.');
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(validItems));
+      } catch {
+        // Ignore write error during passive cleanup
+      }
+    }
+
+    return validItems;
   } catch (error) {
     console.error('[Storage] Error reading saved resources from localStorage:', error);
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore cleanup error
+    }
     return [];
   }
 }
@@ -76,7 +109,8 @@ export function isResourceSaved(resourceId) {
  * @returns {boolean} True if successfully saved, false if duplicate or failed
  */
 export function saveResource(resource) {
-  if (!resource || !resource.id || !resource.type) {
+  const normalizedId = resource && resource.id !== undefined && resource.id !== null ? String(resource.id).trim() : '';
+  if (!resource || typeof resource !== 'object' || !normalizedId || !VALID_RESOURCE_TYPES.has(resource.type)) {
     throw new Error('Invalid resource structure provided to saveResource.');
   }
 
@@ -87,18 +121,22 @@ export function saveResource(resource) {
   const items = getSavedResources();
 
   // Prevent duplicate bookmarks
-  if (items.some(item => item.id === resource.id)) {
+  if (items.some(item => item.id === normalizedId)) {
     return false;
   }
 
+  const safeMetadata = resource.metadata && typeof resource.metadata === 'object' && !Array.isArray(resource.metadata)
+    ? resource.metadata
+    : {};
+
   const entry = {
-    id: String(resource.id),
+    id: normalizedId,
     type: resource.type,
-    title: resource.title || 'Untitled Resource',
-    description: resource.description || '',
-    url: resource.url || '',
+    title: typeof resource.title === 'string' && resource.title.trim() ? resource.title : 'Untitled Resource',
+    description: typeof resource.description === 'string' ? resource.description : '',
+    url: typeof resource.url === 'string' ? resource.url : '',
     savedAt: new Date().toISOString(),
-    metadata: resource.metadata || {}
+    metadata: safeMetadata
   };
 
   // Add to top of list (most recently saved first)

@@ -52,6 +52,36 @@ const BOOKMARK_FILLED_SVG = `
     <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
   </svg>`;
 
+// Shared registry of active bookmark buttons to avoid accumulating window listeners per card
+const bookmarkButtonRegistry = new Set();
+let isStorageSyncListenerAttached = false;
+
+function ensureStorageSyncListener() {
+  if (isStorageSyncListenerAttached || typeof window === 'undefined') return;
+  isStorageSyncListenerAttached = true;
+
+  window.addEventListener('devtrail:storage-updated', (event) => {
+    const action = event.detail?.action;
+    const targetId = event.detail?.resource?.id;
+
+    for (const entry of bookmarkButtonRegistry) {
+      if (entry.button.isConnected) {
+        entry.wasConnected = true;
+      } else if (entry.wasConnected) {
+        // Prune buttons from cards that were removed from the DOM
+        bookmarkButtonRegistry.delete(entry);
+        continue;
+      }
+
+      if (action === 'sync' || action === 'clear') {
+        entry.updateVisuals(isResourceSaved(entry.resourceId));
+      } else if (targetId && targetId === entry.resourceId) {
+        entry.updateVisuals(action === 'save');
+      }
+    }
+  });
+}
+
 /**
  * Creates an interactive bookmark button for a resource card.
  * 
@@ -131,20 +161,13 @@ function createBookmarkButton({
     }
   });
 
-  // Cross-page / cross-tab synchronization listeners
-  const syncHandler = (event) => {
-    if (event.detail?.action === 'sync' || event.detail?.action === 'clear') {
-      updateVisuals(isResourceSaved(resourceId));
-    } else if (event.detail?.resource?.id === resourceId) {
-      updateVisuals(event.detail.action === 'save');
-    }
-  };
-  window.addEventListener('devtrail:storage-updated', syncHandler);
-
-  window.addEventListener('storage', (event) => {
-    if (event.key === 'devtrail_saved_resources' || event.key === null) {
-      updateVisuals(isResourceSaved(resourceId));
-    }
+  // Register button with shared storage sync listener
+  ensureStorageSyncListener();
+  bookmarkButtonRegistry.add({
+    button,
+    resourceId,
+    updateVisuals,
+    wasConnected: false
   });
 
   return button;
@@ -159,12 +182,13 @@ function createBookmarkButton({
  * @returns {HTMLElement} Card element
  */
 export function createRepositoryCard(repo, { onBookmarkChange = null } = {}) {
+  const safeRepo = repo && typeof repo === 'object' ? repo : {};
   const card = createElement('article', { className: ['card', 'repo-card'] });
 
-  const resourceId = `repo-${repo.id}`;
-  const repoName = repo.name || repo.full_name || 'Repository';
-  const repoDesc = repo.description || '';
-  const repoUrl = repo.html_url || '';
+  const repoName = safeRepo.name || safeRepo.full_name || 'Repository';
+  const resourceId = `repo-${safeRepo.id ?? repoName}`;
+  const repoDesc = typeof safeRepo.description === 'string' ? safeRepo.description : '';
+  const repoUrl = typeof safeRepo.html_url === 'string' ? safeRepo.html_url : '#';
 
   // Header: Avatar, Owner, Repo Name, Bookmark Button
   const header = createElement('div', { className: 'repo-header' });
@@ -172,8 +196,8 @@ export function createRepositoryCard(repo, { onBookmarkChange = null } = {}) {
   const avatar = createElement('img', {
     className: 'repo-avatar',
     attrs: {
-      src: repo.owner?.avatar_url || 'assets/icons/logo.svg',
-      alt: `${repo.owner?.login || 'Author'} avatar`,
+      src: safeRepo.owner?.avatar_url || 'assets/icons/logo.svg',
+      alt: `${safeRepo.owner?.login || 'Author'} avatar`,
       loading: 'lazy',
       width: '38',
       height: '38'
@@ -184,7 +208,7 @@ export function createRepositoryCard(repo, { onBookmarkChange = null } = {}) {
 
   const owner = createElement('span', {
     className: 'repo-owner',
-    text: repo.owner?.login || 'Unknown author'
+    text: safeRepo.owner?.login || 'Unknown author'
   });
 
   const repoTitle = createElement('h3', {
@@ -203,11 +227,11 @@ export function createRepositoryCard(repo, { onBookmarkChange = null } = {}) {
     description: repoDesc,
     url: repoUrl,
     metadata: {
-      owner: repo.owner?.login || '',
-      avatarUrl: repo.owner?.avatar_url || '',
-      language: repo.language || '',
-      stars: repo.stargazers_count || 0,
-      forks: repo.forks_count || 0
+      owner: safeRepo.owner?.login || '',
+      avatarUrl: safeRepo.owner?.avatar_url || '',
+      language: safeRepo.language || '',
+      stars: Number(safeRepo.stargazers_count) || 0,
+      forks: Number(safeRepo.forks_count) || 0
     },
     onBookmarkChange
   });
@@ -227,31 +251,33 @@ export function createRepositoryCard(repo, { onBookmarkChange = null } = {}) {
   const statsWrap = createElement('div', { className: 'repo-stats' });
 
   // Language Badge
-  if (repo.language) {
+  if (safeRepo.language) {
     const langBadge = createElement('span', {
       className: ['badge', 'badge-navy'],
-      text: repo.language
+      text: safeRepo.language
     });
     statsWrap.appendChild(langBadge);
   }
 
   // Stars Stat
+  const starCount = Number(safeRepo.stargazers_count) || 0;
   const starStat = createElement('span', {
     className: ['stat-item', 'star-stat'],
-    attrs: { title: `${repo.stargazers_count?.toLocaleString() || 0} stars` },
+    attrs: { title: `${starCount.toLocaleString()} stars` },
     children: [
       createSvgFromString(STAR_ICON_SVG),
-      document.createTextNode(formatCompactNumber(repo.stargazers_count || 0))
+      document.createTextNode(formatCompactNumber(starCount))
     ]
   });
 
   // Forks Stat
+  const forkCount = Number(safeRepo.forks_count) || 0;
   const forkStat = createElement('span', {
     className: 'stat-item',
-    attrs: { title: `${repo.forks_count?.toLocaleString() || 0} forks` },
+    attrs: { title: `${forkCount.toLocaleString()} forks` },
     children: [
       createSvgFromString(FORK_ICON_SVG),
-      document.createTextNode(formatCompactNumber(repo.forks_count || 0))
+      document.createTextNode(formatCompactNumber(forkCount))
     ]
   });
 
@@ -265,7 +291,7 @@ export function createRepositoryCard(repo, { onBookmarkChange = null } = {}) {
       href: repoUrl,
       target: '_blank',
       rel: 'noopener noreferrer',
-      'aria-label': `View ${repo.full_name || repoName} repository on GitHub (opens in new tab)`
+      'aria-label': `View ${safeRepo.full_name || repoName} repository on GitHub (opens in new tab)`
     },
     children: [
       document.createTextNode('GitHub'),
@@ -293,12 +319,13 @@ export function createRepositoryCard(repo, { onBookmarkChange = null } = {}) {
  * @returns {HTMLElement} Card element
  */
 export function createQuestionCard(question, { onBookmarkChange = null } = {}) {
+  const safeQuestion = question && typeof question === 'object' ? question : {};
   const card = createElement('article', { className: ['card', 'question-card'] });
 
-  const questionId = question.question_id || question.id;
+  const cleanTitle = decodeHtmlEntities(safeQuestion.title) || 'Untitled Question';
+  const questionId = safeQuestion.question_id ?? safeQuestion.id ?? cleanTitle;
   const resourceId = `question-${questionId}`;
-  const cleanTitle = decodeHtmlEntities(question.title);
-  const questionUrl = question.link || '';
+  const questionUrl = typeof safeQuestion.link === 'string' ? safeQuestion.link : '#';
 
   // Header: Answered status badge, asked date, and Bookmark button
   const header = createElement('div', { className: 'question-header' });
@@ -307,7 +334,7 @@ export function createQuestionCard(question, { onBookmarkChange = null } = {}) {
     style: 'display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap;'
   });
 
-  const isAnswered = Boolean(question.is_answered);
+  const isAnswered = Boolean(safeQuestion.is_answered);
   const statusBadge = createElement('span', {
     className: ['badge', isAnswered ? 'badge-answered' : 'badge-unanswered'],
     children: [
@@ -316,7 +343,7 @@ export function createQuestionCard(question, { onBookmarkChange = null } = {}) {
     ].filter(Boolean)
   });
 
-  const dateFormatted = question.creation_date ? formatDate(question.creation_date) : '';
+  const dateFormatted = safeQuestion.creation_date ? formatDate(safeQuestion.creation_date) : '';
   const dateSpan = createElement('span', {
     className: 'repo-owner',
     text: dateFormatted ? `Asked ${dateFormatted}` : ''
@@ -326,6 +353,10 @@ export function createQuestionCard(question, { onBookmarkChange = null } = {}) {
   if (dateFormatted) headerLeft.appendChild(dateSpan);
 
   // Bookmark Control
+  const tagsList = Array.isArray(safeQuestion.tags) ? safeQuestion.tags : [];
+  const score = Number(safeQuestion.score) || 0;
+  const answerCount = Number(safeQuestion.answer_count) || 0;
+
   const bookmarkBtn = createBookmarkButton({
     resourceId,
     resourceType: 'question',
@@ -333,11 +364,11 @@ export function createQuestionCard(question, { onBookmarkChange = null } = {}) {
     description: '',
     url: questionUrl,
     metadata: {
-      tags: question.tags || [],
-      score: question.score || 0,
-      answerCount: question.answer_count || 0,
+      tags: tagsList,
+      score,
+      answerCount,
       isAnswered,
-      creationDate: question.creation_date || null
+      creationDate: safeQuestion.creation_date || null
     },
     onBookmarkChange
   });
@@ -353,8 +384,7 @@ export function createQuestionCard(question, { onBookmarkChange = null } = {}) {
 
   // Tags List (Up to 5 tags)
   const tagsWrap = createElement('div', { className: 'question-tags-list' });
-  const tags = Array.isArray(question.tags) ? question.tags.slice(0, 5) : [];
-  tags.forEach(tag => {
+  tagsList.slice(0, 5).forEach(tag => {
     const chip = createElement('span', {
       className: 'tag-chip',
       text: tag
@@ -367,7 +397,7 @@ export function createQuestionCard(question, { onBookmarkChange = null } = {}) {
   const statsWrap = createElement('div', { className: 'repo-stats' });
 
   // Score (Votes)
-  const scoreText = (question.score > 0 ? `+${question.score}` : `${question.score || 0}`) + ' votes';
+  const scoreText = (score > 0 ? `+${score}` : `${score}`) + ' votes';
   const scoreBadge = createElement('span', {
     className: ['badge', 'badge-navy'],
     text: scoreText
@@ -376,10 +406,10 @@ export function createQuestionCard(question, { onBookmarkChange = null } = {}) {
   // Answer Count
   const answersStat = createElement('span', {
     className: 'stat-item',
-    attrs: { title: `${question.answer_count || 0} answers` },
+    attrs: { title: `${answerCount} answers` },
     children: [
       createSvgFromString(COMMENT_ICON_SVG),
-      document.createTextNode(`${question.answer_count || 0} answers`)
+      document.createTextNode(`${answerCount} answers`)
     ]
   });
 

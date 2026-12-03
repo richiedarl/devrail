@@ -19,13 +19,15 @@ const resultsContainer = document.getElementById('repo-results-grid');
 const resultsCountEl = document.getElementById('repo-results-count');
 const rateLimitBadge = document.getElementById('repo-rate-limit-badge');
 const paginationContainer = document.getElementById('repo-pagination');
-const submitBtn = searchForm.querySelector('button[type="submit"]');
+const submitBtn = searchForm ? searchForm.querySelector('button[type="submit"]') : null;
 
 const ITEMS_PER_PAGE = 18;
 // GitHub Search API limits search results access to the first 1,000 items
 const MAX_GITHUB_SEARCH_RESULTS = 1000;
 
-let isSearching = false;
+let activeAbortController = null;
+let activeRequestId = 0;
+let isInitialized = false;
 let currentPage = 1;
 let totalPages = 1;
 
@@ -100,17 +102,25 @@ function renderPagination() {
  * @param {number} [page=1] - Page number to fetch
  */
 async function performSearch(page = 1) {
-  if (isSearching) return;
+  if (!resultsContainer) return;
 
-  const query = queryInput.value.trim();
-  const language = languageSelect.value;
-  const sort = sortSelect.value;
+  if (activeAbortController) {
+    activeAbortController.abort();
+  }
+  const controller = new AbortController();
+  activeAbortController = controller;
+  const requestId = ++activeRequestId;
 
-  isSearching = true;
+  const query = queryInput ? queryInput.value.trim() : '';
+  const language = languageSelect ? languageSelect.value : '';
+  const sort = sortSelect ? sortSelect.value : 'stars';
+
   if (submitBtn) submitBtn.disabled = true;
   renderLoadingState(resultsContainer, 6);
   if (paginationContainer) clearElement(paginationContainer);
-  resultsCountEl.textContent = page > 1 ? `Loading page ${page}...` : 'Searching repositories...';
+  if (resultsCountEl) {
+    resultsCountEl.textContent = page > 1 ? `Loading page ${page}...` : 'Searching repositories...';
+  }
 
   try {
     const data = await searchRepositories({
@@ -119,22 +129,28 @@ async function performSearch(page = 1) {
       sort,
       order: 'desc',
       page,
-      perPage: ITEMS_PER_PAGE
+      perPage: ITEMS_PER_PAGE,
+      signal: controller.signal
     });
+
+    if (requestId !== activeRequestId) return;
 
     clearElement(resultsContainer);
 
-    if (data.items.length === 0) {
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const totalCount = Number.isFinite(data?.totalCount) ? data.totalCount : items.length;
+
+    if (items.length === 0) {
       totalPages = 1;
-      resultsCountEl.textContent = 'No repositories found';
+      if (resultsCountEl) resultsCountEl.textContent = 'No repositories found';
       renderEmptyState(resultsContainer, {
         title: 'No repositories found',
         message: 'No matching GitHub repositories were found. Try modifying your keyword or choosing "All Languages".',
         actionText: 'Reset Filters',
         onAction: () => {
-          queryInput.value = '';
-          languageSelect.value = '';
-          sortSelect.value = 'stars';
+          if (queryInput) queryInput.value = '';
+          if (languageSelect) languageSelect.value = '';
+          if (sortSelect) sortSelect.value = 'stars';
           currentPage = 1;
           performSearch(1);
         }
@@ -143,20 +159,22 @@ async function performSearch(page = 1) {
     }
 
     // Calculate total pages (capped by GitHub's 1,000 item limit)
-    const accessibleCount = Math.min(data.totalCount, MAX_GITHUB_SEARCH_RESULTS);
+    const accessibleCount = Math.min(totalCount, MAX_GITHUB_SEARCH_RESULTS);
     totalPages = Math.max(1, Math.ceil(accessibleCount / ITEMS_PER_PAGE));
 
     // Render Count
-    const totalFormatted = data.totalCount.toLocaleString();
-    resultsCountEl.textContent = `Found ${totalFormatted} repositories (showing page ${page} of ${totalPages})`;
+    if (resultsCountEl) {
+      const totalFormatted = totalCount.toLocaleString();
+      resultsCountEl.textContent = `Found ${totalFormatted} repositories (showing page ${page} of ${totalPages})`;
+    }
 
     // Display Rate Limit if returned
-    if (rateLimitBadge && data.rateLimitRemaining !== null) {
+    if (rateLimitBadge && data?.rateLimitRemaining !== null && data?.rateLimitRemaining !== undefined) {
       rateLimitBadge.textContent = `GitHub API requests remaining: ${data.rateLimitRemaining}`;
     }
 
     // Render Cards
-    data.items.forEach(repo => {
+    items.forEach(repo => {
       const card = createRepositoryCard(repo);
       resultsContainer.appendChild(card);
     });
@@ -165,16 +183,21 @@ async function performSearch(page = 1) {
     renderPagination();
 
   } catch (error) {
+    if (error?.name === 'AbortError' || requestId !== activeRequestId) {
+      return;
+    }
     console.error('GitHub search error:', error);
-    resultsCountEl.textContent = 'Search failed';
+    if (resultsCountEl) resultsCountEl.textContent = 'Search failed';
     renderErrorState(resultsContainer, {
       title: 'GitHub Search Failed',
       message: error.message || 'Could not retrieve repositories from GitHub. Please try again.',
       onRetry: () => performSearch(page)
     });
   } finally {
-    isSearching = false;
-    if (submitBtn) submitBtn.disabled = false;
+    if (requestId === activeRequestId) {
+      activeAbortController = null;
+      if (submitBtn) submitBtn.disabled = false;
+    }
   }
 }
 
@@ -182,8 +205,15 @@ async function performSearch(page = 1) {
  * Initializes the page.
  */
 export function initRepositoriesPage() {
+  if (isInitialized) return;
+  isInitialized = true;
+
   initHeader();
   initFooter();
+
+  if (!searchForm || !queryInput || !languageSelect || !sortSelect || !resultsContainer) {
+    return;
+  }
 
   // Read URL params if any
   const urlParams = new URLSearchParams(window.location.search);

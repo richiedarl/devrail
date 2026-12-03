@@ -12,6 +12,8 @@ const NAV_ITEMS = [
   { label: 'Saved Resources', href: 'saved.html', key: 'saved' }
 ];
 
+const headerAbortControllers = new WeakMap();
+
 /**
  * Initializes and mounts the shared navigation header.
  * 
@@ -19,6 +21,14 @@ const NAV_ITEMS = [
  */
 export function initHeader(container = document.getElementById('site-header')) {
   if (!container) return;
+
+  // Clean up previous document listeners if initHeader is called again on the same container
+  const prevController = headerAbortControllers.get(container);
+  if (prevController) {
+    prevController.abort();
+  }
+  const listenerController = new AbortController();
+  headerAbortControllers.set(container, listenerController);
 
   const currentPath = window.location.pathname.toLowerCase();
 
@@ -171,7 +181,7 @@ export function initHeader(container = document.getElementById('site-header')) {
     if (isMenuOpen && !container.contains(event.target)) {
       toggleMobileMenu();
     }
-  });
+  }, { signal: listenerController.signal });
 
   // Close on escape key
   document.addEventListener('keydown', (event) => {
@@ -179,7 +189,7 @@ export function initHeader(container = document.getElementById('site-header')) {
       toggleMobileMenu();
       mobileToggle.focus();
     }
-  });
+  }, { signal: listenerController.signal });
 
   // Assemble Header
   inner.appendChild(brandLink);

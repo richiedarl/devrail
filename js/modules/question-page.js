@@ -19,11 +19,13 @@ const resultsContainer = document.getElementById('question-results-grid');
 const resultsCountEl = document.getElementById('question-results-count');
 const quotaBadge = document.getElementById('question-quota-badge');
 const paginationContainer = document.getElementById('question-pagination');
-const submitBtn = searchForm.querySelector('button[type="submit"]');
+const submitBtn = searchForm ? searchForm.querySelector('button[type="submit"]') : null;
 
 const PAGE_SIZE = 18;
 
-let isSearching = false;
+let activeAbortController = null;
+let activeRequestId = 0;
+let isInitialized = false;
 let currentPage = 1;
 let hasMoreResults = false;
 
@@ -99,17 +101,25 @@ function renderPagination() {
  * @param {number} [page=1] - Page number to fetch
  */
 async function performSearch(page = 1) {
-  if (isSearching) return;
+  if (!resultsContainer) return;
 
-  const query = queryInput.value.trim();
-  const tag = tagSelect.value.trim();
-  const sort = sortSelect.value;
+  if (activeAbortController) {
+    activeAbortController.abort();
+  }
+  const controller = new AbortController();
+  activeAbortController = controller;
+  const requestId = ++activeRequestId;
 
-  isSearching = true;
+  const query = queryInput ? queryInput.value.trim() : '';
+  const tag = tagSelect ? tagSelect.value.trim() : '';
+  const sort = sortSelect ? sortSelect.value : 'relevance';
+
   if (submitBtn) submitBtn.disabled = true;
   renderLoadingState(resultsContainer, 6);
   if (paginationContainer) clearElement(paginationContainer);
-  resultsCountEl.textContent = page > 1 ? `Loading page ${page}...` : 'Searching Stack Overflow questions...';
+  if (resultsCountEl) {
+    resultsCountEl.textContent = page > 1 ? `Loading page ${page}...` : 'Searching Stack Overflow questions...';
+  }
 
   try {
     const data = await searchQuestions({
@@ -118,23 +128,28 @@ async function performSearch(page = 1) {
       sort,
       order: 'desc',
       page,
-      pageSize: PAGE_SIZE
+      pageSize: PAGE_SIZE,
+      signal: controller.signal
     });
 
-    clearElement(resultsContainer);
-    hasMoreResults = data.hasMore;
+    if (requestId !== activeRequestId) return;
 
-    if (data.items.length === 0) {
+    clearElement(resultsContainer);
+
+    const items = Array.isArray(data?.items) ? data.items : [];
+    hasMoreResults = Boolean(data?.hasMore);
+
+    if (items.length === 0) {
       hasMoreResults = false;
-      resultsCountEl.textContent = 'No questions found';
+      if (resultsCountEl) resultsCountEl.textContent = 'No questions found';
       renderEmptyState(resultsContainer, {
         title: 'No questions found',
         message: 'No matching Stack Overflow questions were found. Try broader keywords or clearing the tag filter.',
         actionText: 'Reset Filters',
         onAction: () => {
-          queryInput.value = '';
-          tagSelect.value = '';
-          sortSelect.value = 'relevance';
+          if (queryInput) queryInput.value = '';
+          if (tagSelect) tagSelect.value = '';
+          if (sortSelect) sortSelect.value = 'relevance';
           currentPage = 1;
           performSearch(1);
         }
@@ -143,15 +158,17 @@ async function performSearch(page = 1) {
     }
 
     // Render Count
-    resultsCountEl.textContent = `Found ${data.items.length} relevant questions (Page ${page})`;
+    if (resultsCountEl) {
+      resultsCountEl.textContent = `Found ${items.length} relevant questions (Page ${page})`;
+    }
 
     // Display Quota Remaining if returned
-    if (quotaBadge && data.quotaRemaining !== null) {
+    if (quotaBadge && data?.quotaRemaining !== null && data?.quotaRemaining !== undefined) {
       quotaBadge.textContent = `Stack Exchange Daily Quota Remaining: ${data.quotaRemaining}`;
     }
 
     // Render Cards
-    data.items.forEach(question => {
+    items.forEach(question => {
       const card = createQuestionCard(question);
       resultsContainer.appendChild(card);
     });
@@ -160,16 +177,21 @@ async function performSearch(page = 1) {
     renderPagination();
 
   } catch (error) {
+    if (error?.name === 'AbortError' || requestId !== activeRequestId) {
+      return;
+    }
     console.error('Stack Overflow search error:', error);
-    resultsCountEl.textContent = 'Search failed';
+    if (resultsCountEl) resultsCountEl.textContent = 'Search failed';
     renderErrorState(resultsContainer, {
       title: 'Question Search Failed',
       message: error.message || 'Could not retrieve questions from Stack Exchange. Please try again.',
       onRetry: () => performSearch(page)
     });
   } finally {
-    isSearching = false;
-    if (submitBtn) submitBtn.disabled = false;
+    if (requestId === activeRequestId) {
+      activeAbortController = null;
+      if (submitBtn) submitBtn.disabled = false;
+    }
   }
 }
 
@@ -177,8 +199,15 @@ async function performSearch(page = 1) {
  * Initializes the page.
  */
 export function initQuestionsPage() {
+  if (isInitialized) return;
+  isInitialized = true;
+
   initHeader();
   initFooter();
+
+  if (!searchForm || !queryInput || !tagSelect || !sortSelect || !resultsContainer) {
+    return;
+  }
 
   // Read URL params if any
   const urlParams = new URLSearchParams(window.location.search);
